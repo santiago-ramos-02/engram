@@ -2,14 +2,15 @@
 
 ## Native adapter lane (#2150, macOS portion only)
 
-**Native macOS ARM64 Adapter Tests** is a separate, initially non-required
-`macos-adapter-tests` job on `macos-15`. It inherits ordinary PR, merge-group
+**Native macOS ARM64 Adapter Tests** runs on `macos-15` as the macOS entry
+in the `native-adapter-tests` matrix. It retains its own non-required result
+even if the Windows entry fails. It inherits ordinary PR, merge-group
 and main events/concurrency without changing the Go foundation or six required
 App15368 contexts, queue, security/version/integrity guards or Race cadence.
 Non-required does not mean ignored failures.
 
 The lane verifies actual Darwin ARM64 Go/Node execution, records SHA/image/tool
-versions, and requires Go **1.26.11**, Node **24**, npm, the full source checkout,
+versions, and requires Go **1.26.12**, Node **24**, npm, the full source checkout,
 contract JSON and locked local TypeBox **1.3.34**. It installs only existing Pi
 test dependencies with `npm ci --ignore-scripts --legacy-peer-deps`, prepares
 repository Go modules, and prebuilds both existing Pi fixtures:
@@ -100,7 +101,7 @@ execution, installed-host or distributed-artifact qualification.
 
 ## Toolchain, prerequisites and isolated state
 
-Use repository Go **1.26.11**, `GOTOOLCHAIN=local`, Node **24**, the existing
+Use repository Go **1.26.12**, `GOTOOLCHAIN=local`, Node **24**, the existing
 SHA-pinned setup actions, Bash, Git, jq, curl and ordinary shell utilities.
 The workflow records the checkout SHA, `uname -sm`, `sw_vers`, image identity,
 Go host/target architecture, CGO setting and tool versions. It requires
@@ -170,7 +171,8 @@ or the outer job timeout may prevent reporting: absence is not success.
 | Pi real-schema capture needing locked TypeBox | Optional capture only; native Pi/OpenCode placement remains #2150. Missing Node for portable Core lifecycle is **not** optional. |
 | Node <24 rejection case; child-only helper entrypoints; TUI entry without serialization | Explicit foreign-runtime/helper/not-applicable skips, not evidence of those alternate executions. |
 
-Native tagged E2E, Race, PostgreSQL, standalone plugin suites, benchmarks and
+The separate `Native macOS ARM64 E2E Tests` check runs the tagged server suite
+in the [native E2E matrix](../CONTRIBUTING.md). Race, PostgreSQL, standalone plugin suites, benchmarks and
 Darwin amd64 execution are outside this foundation. Existing tests that run
 subprocesses remain included. #1903/#2055 retain fixture/installed-host contracts;
 #2122 retains distributed-byte smoke. No all-released-architectures guarantee.
