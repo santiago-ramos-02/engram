@@ -23,6 +23,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -125,7 +126,7 @@ var (
 	setupInstallAgent                      = setup.Install
 	setupAddClaudeCodeAllowlist            = setup.AddClaudeCodeAllowlist
 	setupAddClaudeCodeMemoryWriteAllowlist = setup.AddClaudeCodeMemoryWriteAllowlist
-	setupEnsureClaudeCodeUserMCP           = setup.EnsureClaudeCodeUserMCP
+	setupEnsureMCPOnly                     = setup.EnsureMCPOnly
 	setupSetClaudeWindowsNativePrompt      = setup.SetClaudeWindowsNativePrompt
 	setupSetClaudeWindowsExtendedGuard     = setup.SetClaudeWindowsNativePromptWithExtendedGuard
 	setupVerifyClaudeCodeSlim              = setup.VerifyClaudeCodeSlimCapability
@@ -777,6 +778,12 @@ func main() {
 		}
 	}
 
+	// MCP-only setup does not need database configuration or startup maintenance.
+	if os.Args[1] == "setup" && slices.Contains(os.Args[2:], "--mcp-only") {
+		cmdSetup(store.Config{})
+		return
+	}
+
 	if shouldCheckForUpdates(os.Args[1:]) {
 		printUpdateCheckResult(checkForUpdates(version))
 	}
@@ -1347,6 +1354,10 @@ func cmdMCP(cfg store.Config) {
 	defer stopAutosync()
 
 	mcpCfg := mcp.MCPConfig{DefaultProject: projectOverride, Version: version}
+	// Setup uses agent. A host-wide core selection also covers its plugin hooks.
+	if os.Getenv("ENGRAM_PROFILE") == "core" && (toolsFilter == "" || toolsFilter == "agent") {
+		toolsFilter = "core"
+	}
 	allowlist := resolveMCPTools(toolsFilter)
 	mcpSrv := newMCPServerWithConfig(s, mcpCfg, allowlist)
 
@@ -3784,6 +3795,18 @@ func cmdSetup(cfg store.Config) {
 	case allowMemoryWrites && (!slugSeen || slug != "claude-code" || mcpOnly || extraBareSeen || unknownFlagSeen):
 		fatal(fmt.Errorf("--allow-memory-writes requires claude-code and cannot be combined with --mcp-only, unknown flags or extra arguments"))
 		return
+	case mcpOnly:
+		if extraBareSeen || unknownFlagSeen || protocolFlag {
+			fatal(fmt.Errorf("--mcp-only cannot be combined with --protocol, unknown flags or extra arguments"))
+			return
+		}
+		message, err := setupEnsureMCPOnly(slug)
+		if err != nil {
+			fatal(err)
+			return
+		}
+		fmt.Println(message)
+		return
 	case extraBareSeen:
 		fmt.Fprintln(os.Stderr, "usage: engram setup [<agent>] [--protocol=slim|full]")
 		exitFunc(1)
@@ -3798,15 +3821,6 @@ func cmdSetup(cfg store.Config) {
 			mode = resolveProtocolModeFlag(protocolRaw)
 		}
 		cmdSetupInteractive(cfg, mode)
-		return
-	case mcpOnly:
-		if !slugSeen || slug != "claude-code" {
-			fatal(fmt.Errorf("--mcp-only requires claude-code"))
-			return
-		}
-		if err := setupEnsureClaudeCodeUserMCP(); err != nil {
-			fatal(err)
-		}
 		return
 	case slugSeen:
 		result, err := setupInstallAgent(slug)
@@ -3909,6 +3923,8 @@ func printSetupUsage() {
 	fmt.Println("                          Bypasses prompts and auto-mode classification for these tools;")
 	fmt.Println("                          excludes mem_delete and mem_merge_projects. Session checks remain.")
 	fmt.Println("                          Cannot be combined with --mcp-only.")
+	fmt.Println("  --mcp-only              Register local stdio for claude-code, codex or opencode.")
+	fmt.Println("                          Fresh entries use core; existing selections are retained.")
 	fmt.Println("  --native-windows-prompt=enable|disable")
 	fmt.Println("                          Windows Claude Code only. Select the native prompt hook")
 	fmt.Println("                          or return to Bash in the managed user plugin.")
@@ -4143,6 +4159,7 @@ Commands:
   mcp [--tools=PROFILE] [--project NAME]
                      Start MCP server (stdio transport, for any AI agent)
                         Profiles: agent (%d tools), admin (%d tools), all (default, %d)
+                       Core: --tools=core (6 tools) or ENGRAM_PROFILE=core for the host
                        Combine: --tools=agent,admin or pick individual tools
                        Example: engram mcp --tools=agent
                        --project NAME  Set process-level default project (overrides cwd detection).
