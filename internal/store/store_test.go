@@ -15078,6 +15078,45 @@ func TestRecentObservationsOrderByCreatedAtBeforeID(t *testing.T) {
 	}
 }
 
+func TestObservationPageStableBoundary(t *testing.T) {
+	s := newTestStore(t)
+	if err := s.CreateSession("page", "app", "/tmp"); err != nil {
+		t.Fatal(err)
+	}
+	insert := func(id int, stamp, project, scope string) {
+		t.Helper()
+		_, err := s.db.Exec(`INSERT INTO observations (id, sync_id, session_id, type, title, content, project, scope, created_at, updated_at)
+			VALUES (?, ?, 'page', 'note', 'test', 'contents', ?, ?, ?, ?)`, id, fmt.Sprint(id), project, scope, stamp, stamp)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	const stamp = "2026-01-02 00:00:00"
+	insert(9, "2026-01-01 00:00:00", "app", "project")
+	insert(1, stamp, "app", "project")
+	insert(2, stamp, "app", "project")
+	insert(3, stamp, "app", "project")
+	insert(4, stamp, "other", "project")
+	insert(5, stamp, "app", "personal")
+	first, err := s.ObservationPage(t.Context(), "APP", "project", 2, "", "2026-01-02")
+	if len(first.Activity) != 1 || first.Activity[0].Count != 3 {
+		t.Fatalf("activity: %+v", first.Activity)
+	}
+	if err != nil || len(first.Observations) != 2 || first.Observations[0].ID != 3 || first.Observations[1].ID != 2 || first.NextCursor == "" {
+		t.Fatalf("first: %+v, %v", first, err)
+	}
+	insert(6, stamp, "app", "project")
+	insert(7, stamp, "app", "project")
+	insert(8, "2026-01-01 12:00:00", "app", "project")
+	if _, err := s.db.Exec("UPDATE observations SET deleted_at = ? WHERE id IN (2, 8)", stamp); err != nil {
+		t.Fatal(err)
+	}
+	last, err := s.ObservationPage(t.Context(), "app", "project", 2, first.NextCursor, "")
+	if err != nil || len(last.Observations) != 2 || last.Observations[0].ID != 1 || last.Observations[1].ID != 9 || last.NextCursor != "" {
+		t.Fatalf("last: %+v, %v", last, err)
+	}
+}
+
 func TestRecentObservationsSameTimestampTiesByIDDesc(t *testing.T) {
 	s := newTestStore(t)
 	if err := s.CreateSession("s-recent-tie", "proj", "/tmp"); err != nil {

@@ -412,6 +412,82 @@ func TestStartUsesInjectedServe(t *testing.T) {
 	}
 }
 
+func TestObservationPages(t *testing.T) {
+	st := newServerTestStore(t)
+	srv := httptest.NewServer(New(st, 0).Handler())
+	defer srv.Close()
+	get := func(path string, status int, body any) {
+		t.Helper()
+		res, err := srv.Client().Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if res.StatusCode != status {
+			t.Fatalf("%s: status %d, want %d", path, res.StatusCode, status)
+		}
+		if body != nil {
+			if err := json.NewDecoder(res.Body).Decode(body); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var health struct{ Capabilities map[string]bool }
+	get("/health", 200, &health)
+	if !health.Capabilities["observation_pages"] {
+		t.Fatal("missing observation_pages capability")
+	}
+	if err := st.CreateSession("work", "app", "/tmp/app"); err != nil {
+		t.Fatal(err)
+	}
+	for _, title := range []string{"old", "middle", "new"} {
+		if _, err := st.AddObservation(store.AddObservationParams{SessionID: "work", Project: "app", Type: "note", Title: title, Content: "private " + title}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	type page struct {
+		Observations []store.Observation
+		Next         string `json:"next_cursor"`
+		Activity     []struct {
+			Day, Project string
+			Count        int
+		}
+	}
+	var first, last, empty page
+	const path = "/observations/page?project=app&limit=2"
+	get(path+"&activity_since=2000-01-01", 200, &first)
+	total := 0
+	for _, day := range first.Activity {
+		if day.Project != "app" || day.Day < "2000-01-01" {
+			t.Fatalf("unexpected activity: %+v", day)
+		}
+		total += day.Count
+	}
+	if total != 3 {
+		t.Fatalf("activity count = %d, want 3", total)
+	}
+	if len(first.Observations) != 2 || first.Observations[0].Title != "new" || first.Observations[0].Content != "" || first.Next == "" {
+		t.Fatalf("first: %+v", first)
+	}
+	get(path+"&cursor="+url.QueryEscape(first.Next), 200, &last)
+	if len(last.Observations) != 1 || last.Observations[0].Title != "old" || last.Next != "" {
+		t.Fatalf("last: %+v", last)
+	}
+	get("/observations/page?project=elsewhere", 404, nil)
+	get("/observations/page?project=app&scope=personal", 200, &empty)
+	if empty.Observations == nil || len(empty.Observations) != 0 || empty.Next != "" {
+		t.Fatalf("empty: %+v", empty)
+	}
+	var legacy []store.Observation
+	get("/observations?all_projects=true&limit=1", 200, &legacy)
+	if len(legacy) != 1 || legacy[0].Content != "private new" {
+		t.Fatalf("legacy: %+v", legacy)
+	}
+	for _, q := range []string{"limit=0", "limit=2001", "limit=abc", "cursor=broken", "cursor=AA", "activity_since=invalid"} {
+		get("/observations/page?all_projects=true&"+q, 400, nil)
+	}
+}
+
 func TestHealthReportsVersion(t *testing.T) {
 	tests := []struct {
 		name       string

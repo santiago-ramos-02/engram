@@ -543,6 +543,7 @@ func (s *Server) routes() {
 
 	// Observations
 	s.mux.HandleFunc("GET /observations", s.handleListObservations)
+	s.mux.HandleFunc("GET /observations/page", s.handleObservationPage)
 	s.mux.HandleFunc("GET /observations/recent", s.handleRecentObservations)
 	// Runtime registry preserves save-result, pin, update and delete auth policy.
 	// Topic-key suggestion is read-only and remains open under the local HTTP policy.
@@ -596,6 +597,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		"version":     s.version,
 		"instance_id": s.instanceID,
 		"capabilities": map[string]bool{
+			"observation_pages":               true,
 			"isolated_session_registration":   true,
 			"root_session_resume":             true,
 			"runtime_session_resolution":      true,
@@ -895,6 +897,33 @@ func (s *Server) handleListObservations(w http.ResponseWriter, r *http.Request) 
 	}
 
 	s.handleRecentObservations(w, r)
+}
+
+func (s *Server) handleObservationPage(w http.ResponseWriter, r *http.Request) {
+	resolved, err := s.resolveRequestProject(r, projectpkg.ResolutionCurrent, true)
+	if err != nil {
+		s.writeProjectResolutionError(w, resolved, err)
+		return
+	}
+	params := r.URL.Query()
+	limit := 500
+	if params.Has("limit") {
+		limit, err = strconv.Atoi(params.Get("limit"))
+		if err != nil {
+			jsonError(w, http.StatusBadRequest, "invalid page size")
+			return
+		}
+	}
+	page, err := s.store.ObservationPage(r.Context(), resolved.Project, params.Get("scope"), limit, params.Get("cursor"), params.Get("activity_since"))
+	if errors.Is(err, store.ErrObservationPage) {
+		jsonError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "could not list observations")
+		return
+	}
+	jsonResponse(w, http.StatusOK, page)
 }
 
 func (s *Server) handleRecentObservations(w http.ResponseWriter, r *http.Request) {
