@@ -17,6 +17,9 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-type-label-${{ github.event.pull_request.number || github.run_id }}
       cancel-in-progress: true
+    # Upstream contribution policy (approved issue, type:* label) applies only
+    # to Gentleman-Programming/engram; the fork has no such issues or labels.
+    if: github.repository == 'Gentleman-Programming/engram'
     steps:
       - name: Check out trusted base revision
         if: github.event_name == 'pull_request_target' || github.event_name == 'merge_group'
