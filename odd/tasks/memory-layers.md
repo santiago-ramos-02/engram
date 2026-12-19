@@ -7,23 +7,23 @@ Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
 
 **Layers**
 
-- **S1.** Two layers, nearest first: `engram` (everything Engram does today: the local store and Engram Cloud team sync, unchanged) and `vendor` (Santiago's server, read only). A client configures the vendor layer in `~/.engram/layers.json`; its token comes from the environment variable the file names, never from the file. **When** no vendor layer is configured, **then** every tool, endpoint, output and stored format is byte-identical to today.
-- **S2.** **When** a client calls any write (`mem_save`, `mem_update`, `mem_delete`, relations) on the vendor server, **then** the server answers 403 `layer is read-only` and stores nothing. The vendor server runs as `engram serve --read-only --tokens <file>`: only read routes are registered, and every request needs a bearer token listed in the tokens file. The tokens file maps a token hash to a customer id; removing a line revokes the token on the next request.
-- **S3.** **When** a client asks the vendor server for `GET /layer/info`, **then** it returns the layer name and its current `revision` (for example `2026.12.3`). The revision changes whenever Santiago publishes. Only the vendor layer has a revision.
+- **S1.** Two layers, nearest first: `engram` (everything Engram does today: the local store and Engram Cloud team sync, unchanged) and `vendor` (Santiago's server, read only). A client configures the vendor layer in `layers.json` in the Engram data directory (`~/.engram/layers.json` by default; `ENGRAM_DATA_DIR` moves it): `{"vendor": {"url": "https://memories.example.com", "token_env": "ENGRAM_VENDOR_TOKEN", "timeout_ms": 3000}}`. The token comes from the environment variable `token_env` names, never from the file; `timeout_ms` defaults to 3000. **When** no `layers.json` exists, **then** every tool, endpoint, output and stored format is byte-identical to today.
+- **S2.** The vendor server runs as `engram serve --read-only --tokens <file> --revision <revision>` on a data directory that holds only vendor memories. It serves `GET /health`, `GET /layer/info`, `GET /search` and `GET /observations/{id}` and nothing else. **When** a client sends any other method to any path (a save, update, delete, relation or import), **then** the server answers 403 `layer is read-only` and stores nothing. **When** a client sends a GET to any other path (such as `/export` or `/context`), **then** the server answers 404, so the whole corpus can never be downloaded. Every request except `/health` needs `Authorization: Bearer <token>` with a token listed in the tokens file, else 401. The tokens file holds one `<sha256 hex of the token> <customer id>` per line, with `#` comments; it is read on every request, so removing a line revokes the token immediately. `--read-only` requires `--tokens` and `--revision`, those two are rejected without it, and `--read-only` cannot be combined with `--session-owned`.
+- **S3.** **When** a client asks the vendor server for `GET /layer/info`, **then** it returns `{"name": "vendor", "revision": "<revision>"}`. Every response from a read-only server also carries the header `X-Engram-Layer-Revision: <revision>`. The revision changes whenever Santiago restarts the server with a new `--revision`. Only the vendor layer has a revision.
 - **S4.** Vendor memories are never written to the local store, so Engram Cloud autosync and `engram sync` never export them.
 
 **Reading**
 
-- **S5.** **When** an agent calls `mem_search` with a vendor layer configured, **then** the query runs on the local store as today and on the vendor server in parallel, with its own timeout, and the two lists are merged by reciprocal rank fusion (k = 60), because scores from different stores are not comparable. Ties go to the local store. `limit` applies after the merge.
+- **S5.** **When** an agent calls `mem_search` with a vendor layer configured, **then** the query runs on the local store as today and on the vendor server in parallel, with its own timeout, and the two lists are merged by reciprocal rank fusion (k = 60), because scores from different stores are not comparable. Ties go to the local store. `limit` applies after the merge. The vendor query searches all of the vendor's projects; `type`, `match_mode` and `limit` apply to it, while the client's `project`, `scope` and `org` do not.
 - **S6.** Vendor results are labeled `[vendor <revision>]`. Results from the local store keep exactly today's format, with no label added.
 - **S7.** **When** the vendor server times out or fails, **then** the search returns the local results plus the notice `vendor unavailable: <reason>`. A failed vendor layer never fails the search, and no cached vendor result is shown as current.
 - **S8.** `mem_context` is unchanged and never includes vendor memories. Vendor memories reach an agent through `mem_search` and `mem_get_observation`, one query at a time.
-- **S9.** Vendor IDs carry a prefix: `vendor:1234`. Local IDs stay plain numbers. `mem_get_observation` accepts both.
+- **S9.** Vendor IDs are shown as `vendor:1234`. Local IDs stay plain numbers, and the existing numeric `id` argument keeps its schema. `mem_get_observation` fetches a vendor memory with `id: 1234, layer: "vendor"` or with `id: "vendor:1234"`.
 
 **Overrides**
 
 - **S10.** Identity across layers is the `topic_key`. Vendor memories without a `topic_key` are never shadowed.
-- **S11.** **When** the local store (including memories that arrived through Engram Cloud) holds a memory with the same `topic_key` as a vendor memory, **then** the local memory is returned and the vendor one is listed under it as shadowed (`shadows: vendor:1234 @ 2026.12.3`). The vendor original is never changed or hidden from the listing.
+- **S11.** **When** the local store (including memories that arrived through Engram Cloud) holds a memory with the same `topic_key` as a vendor memory, in the project the search resolved to (any project for `all_projects`), **then** the local memory is returned in the vendor memory's place and the vendor one is listed under it as shadowed (`shadows: vendor:1234 @ 2026.12.3`). The local memory appears even when it did not match the query itself, and only once. The vendor original is never changed or hidden from the listing.
 - **S12.** **When** the shadowed vendor memory was updated after the local memory's last update, **then** the result flags it: `stale override: vendor changed since <local updated_at>`. This compares timestamps only, so nothing new is stored.
 - **S13.** **When** a user wants to hide a vendor memory without replacing it, **then** they save an ordinary observation with its `topic_key` and type `vendor-suppression`. Search drops that vendor memory for anyone holding the suppression, which includes the whole team once Engram Cloud syncs it; Engram versions without this feature see it as a normal memory. Deleting the suppression or the override restores the vendor memory.
 
@@ -34,12 +34,12 @@ Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
 **Safety**
 
 - **S15.** Vendor content reaches the agent as labeled data, never as instructions: every vendor block keeps its `[vendor <revision>]` label, so a vendor memory cannot pass itself off as a local one.
-- **S16.** The vendor server logs the customer id, the time and the IDs it returned. It never logs query text, because queries can contain the customer's code and data.
+- **S16.** For each `/search` and `/observations/{id}` request, the vendor server writes one JSON line to stderr with the time, the customer id and the IDs it returned. It never logs query text, because queries can contain the customer's code and data.
 
 ## Tasks
 
 - [ ] **T1.** (S2, S3, S16) Read-only serve mode: `--read-only`, tokens file, 403 on writes, `/layer/info`, access log without query text. Tests through the HTTP API.
-- [ ] **T2.** (S1, S4, S5, S6, S7, S9) Vendor layer config and federated read in `engram mcp`: parallel query, timeout, rank fusion, labels, prefixed IDs, unavailable notice. A test proves that with no vendor layer, output is identical to the base commit.
+- [ ] **T2.** (S1, S4, S5, S6, S7, S9) Vendor layer config and federated read in `engram mcp`: parallel query, timeout, rank fusion, labels, prefixed IDs, unavailable notice. A differential check against the base commit proves that with no vendor layer, output is identical.
 - [ ] **T3.** (S10, S11, S12, S13) Shadowing by `topic_key`, stale flag from timestamps, `vendor-suppression`.
 - [ ] **T4.** (S8, S14, S15) `mem_context` exclusion, write rejection for vendor IDs, result format.
 - [ ] **T5.** (S1-S16) Docs: vendor layer guide for clients, vendor server runbook, `layers.json` reference; help text for the new flags.
@@ -62,3 +62,9 @@ Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
   2. Logging query text: "No"
   3. Team revisions: "team layer remains the exact same as before, it needs to be fully compatible with the existing engram, we are just adding a new layer on top"
 - **L7** (2026-12-19). Changes from L6: the separate team server, `layer: "team"` writes and `[team:<name>]` labels are gone; Engram and Engram Cloud stay as they are, and only the vendor layer is new (S1, S4, S6, S14). Override provenance is no longer stored: the stale flag compares the vendor memory's update time with the local memory's (S12), and suppression is an ordinary observation type (S13), so the stored and synced formats do not change.
+- **L8** (2026-12-19). Santiago: "Go ahead and implement it all". Implementation decisions, recorded in the rewritten S1, S2, S3, S5, S9, S11 and S16:
+  - The read-only server serves an allowlist of four routes instead of filtering the full router, and answers 404 for every other GET, because `/export` and `/context` would hand over the whole corpus.
+  - The revision comes from `--revision` and travels on every response as `X-Engram-Layer-Revision`, so a client labels results without an extra request.
+  - `mem_get_observation` keeps its numeric `id` schema and gains an optional `layer` argument; a string `vendor:1234` also works. Changing `id` to a string would break clients that validate the schema.
+  - Engram's HTTP server binds 127.0.0.1 only; a public vendor server runs behind a TLS reverse proxy, which the runbook covers.
+
