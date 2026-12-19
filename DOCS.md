@@ -42,6 +42,7 @@ For other docs:
 | [Architecture](docs/ARCHITECTURE.md)        | How it works, session lifecycle, CLI reference, project structure                             |
 | [Plugins](docs/PLUGINS.md)                  | OpenCode & Claude Code plugin details                                                         |
 | [Team Usage](docs/TEAM-USAGE.md)            | Scope conventions, language strategy, and sync behavior for collaborative teams               |
+| [Vendor Layer](docs/VENDOR-LAYER.md)        | Read-only vendor memories on top of Engram: client `layers.json`, overrides, and the vendor server runbook |
 | [Comparison](docs/COMPARISON.md)            | Why Engram vs claude-mem                                                                      |
 
 ---
@@ -111,6 +112,7 @@ This catalog covers the tracked Markdown documentation surfaces. **Owner `GP`** 
 | [docs/RELEASE-POLICY.md](docs/RELEASE-POLICY.md) | Maintainers | Policy: releases | Living | GP |
 | [docs/SELF-TESTING.md](docs/SELF-TESTING.md) | Maintainers | Guide: self-tests | Living | GP |
 | [docs/TEAM-USAGE.md](docs/TEAM-USAGE.md) | Teams | Guide: collaboration | Living | GP |
+| [docs/VENDOR-LAYER.md](docs/VENDOR-LAYER.md) | Vendors, customers | Guide: vendor layer and read-only server | Living | GP |
 | [docs/beta/obsidian-brain.md](docs/beta/obsidian-brain.md) | Beta users | Guide: Obsidian export | Beta | GP |
 | [docs/codebase/*.md](docs/codebase/) | Maintainers | Guide: codebase maps and operations | Living | GP |
 | [docs/engram-cloud/README.md](docs/engram-cloud/README.md) | Cloud readers | Guide: cloud entry point | Living | GP |
@@ -185,6 +187,8 @@ The CLI groups local memory operations, project maintenance, conflict audit, and
 ```text
 engram setup [agent]          Install an available agent integration (see Agent Setup)
 engram serve [port]           Start local HTTP API (default: 7437)
+engram serve --read-only --tokens F --revision R --usage F [--max-fetches N] [--coverage-alert P]
+                              Serve a read-only vendor layer (see docs/VENDOR-LAYER.md)
 engram mcp                    Start stdio MCP server
 engram tui                    Launch terminal UI
 engram test [suite]            Run isolated self-tests [--quick] [--json]
@@ -1441,6 +1445,8 @@ Go/MCP-only: this foundation adds no Pi support or runtime negotiation.
 
 Search persistent memory across all sessions. Supports FTS5 full-text search with type/project/scope/limit filters.
 
+When a [vendor layer](docs/VENDOR-LAYER.md) is configured in `layers.json`, results from the vendor server are merged in, marked `vendor:<id>` and `[vendor <revision>]`; without `layers.json` the output is unchanged.
+
 Set `all_projects: true` to search across every project instead of the resolved one. This bypasses project detection entirely and ignores the `project` argument, so an agent can recall a decision logged elsewhere without knowing the project key. The response envelope reports `project_source: "all_projects"` and an empty `project` to reflect the cross-project scope.
 
 Scope values accepted by the `scope` parameter: `project` (default), `personal`, `global`. When `scope: personal` is passed without an explicit `project` override, the project filter is cleared and personal observations are searched across all projects (cross-project personal scope).
@@ -1576,6 +1582,7 @@ Get full untruncated content of a specific observation by ID. The optional `proj
 Parameters:
 
 - **id** (required): int — observation ID to retrieve
+- **layer** (optional, only when a [vendor layer](docs/VENDOR-LAYER.md) is configured): `"vendor"` fetches vendor memory `id` instead of a local one; `id: "vendor:1234"` does the same
 - **project** (optional): string — explicit project context; unknown names return a structured error with `available_projects`
 
 Optional argument `include_history` (boolean, default false): when true, the
