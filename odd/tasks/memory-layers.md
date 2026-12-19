@@ -1,7 +1,7 @@
 # Memory layers: a read-only vendor layer on top of Engram
 
 Objective: let agents read Santiago's curated memories from a read-only vendor server, on top of an unchanged Engram (local store and Engram Cloud team sync), resolved through one set of merge rules.
-Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
+Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: https://github.com/santiago-ramos-02/engram/pull/1.
 
 ## Specs
 
