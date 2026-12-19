@@ -33,6 +33,7 @@ import (
 	"github.com/Gentleman-Programming/engram/v3/internal/agentops"
 	"github.com/Gentleman-Programming/engram/v3/internal/diagnostic"
 	"github.com/Gentleman-Programming/engram/v3/internal/hostbind"
+	"github.com/Gentleman-Programming/engram/v3/internal/layers"
 	projectpkg "github.com/Gentleman-Programming/engram/v3/internal/project"
 	"github.com/Gentleman-Programming/engram/v3/internal/store"
 	"github.com/Gentleman-Programming/engram/v3/internal/timeutil"
@@ -75,6 +76,11 @@ type MCPConfig struct {
 	// mem_save call (REQ-001). nil means "use the store default" (3).
 	// An explicit pointer value (including 0) is forwarded directly.
 	Limit *int
+
+	// Vendor is the read-only vendor layer from layers.json (layers.Load).
+	// nil, the default without layers.json, keeps every tool, schema and
+	// output exactly as it was before layers existed.
+	Vendor *layers.Vendor
 }
 
 var suggestTopicKey = store.SuggestTopicKey
@@ -504,7 +510,7 @@ func registerToolsWithQueue(srv *server.MCPServer, s *store.Store, cfg MCPConfig
 	if shouldRegister("mem_search", allowlist) {
 		srv.AddTool(
 			mcp.NewTool("mem_search",
-				mcp.WithDescription("Search your persistent memory across all sessions. Use this to find past decisions, bugs fixed, patterns used, files changed, or any context from previous coding sessions."),
+				mcp.WithDescription(describeWithVendor(cfg, "Search your persistent memory across all sessions. Use this to find past decisions, bugs fixed, patterns used, files changed, or any context from previous coding sessions.", vendorSearchDescription)),
 				mcp.WithTitleAnnotation("Search Memory"),
 				mcp.WithReadOnlyHintAnnotation(true),
 				mcp.WithDestructiveHintAnnotation(false),
@@ -644,7 +650,7 @@ Examples:
 	if shouldRegister("mem_update", allowlist) {
 		srv.AddTool(
 			mcp.NewTool("mem_update",
-				mcp.WithDescription("Update an existing observation by ID. Only provided fields are changed."),
+				mcp.WithDescription(describeWithVendor(cfg, "Update an existing observation by ID. Only provided fields are changed.", vendorWriteDescription)),
 				mcp.WithDeferLoading(true),
 				mcp.WithTitleAnnotation("Update Memory"),
 				mcp.WithReadOnlyHintAnnotation(false),
@@ -678,7 +684,7 @@ Examples:
 					mcp.Description("New topic key (normalized internally)"),
 				),
 			),
-			queuedWriteHandler(writeQueue, handleUpdate(s, cfg)),
+			rejectVendorWrites(cfg, queuedWriteHandler(writeQueue, handleUpdate(s, cfg)), "id"),
 		)
 	}
 
@@ -699,7 +705,7 @@ Examples:
 				mcp.WithNumber("observation_id", mcp.Description("Observation id for action=mark_reviewed.")),
 				mcp.WithNumber("id", mcp.Description("Backward-compatible alias for observation_id.")),
 			),
-			queuedWriteHandler(writeQueue, handleReview(s, cfg, activity)),
+			rejectVendorWrites(cfg, queuedWriteHandler(writeQueue, handleReview(s, cfg, activity)), "observation_id", "id"),
 		)
 	}
 
@@ -732,7 +738,7 @@ Examples:
 	if shouldRegister("mem_delete", allowlist) {
 		srv.AddTool(
 			mcp.NewTool("mem_delete",
-				mcp.WithDescription("Delete an observation by ID. Soft-delete by default; set hard_delete=true for permanent deletion."),
+				mcp.WithDescription(describeWithVendor(cfg, "Delete an observation by ID. Soft-delete by default; set hard_delete=true for permanent deletion.", vendorWriteDescription)),
 				mcp.WithDeferLoading(true),
 				mcp.WithTitleAnnotation("Delete Memory"),
 				mcp.WithReadOnlyHintAnnotation(false),
@@ -748,7 +754,7 @@ Examples:
 					mcp.Description("If true, permanently deletes the observation"),
 				),
 			),
-			queuedWriteHandler(writeQueue, handleDelete(s)),
+			rejectVendorWrites(cfg, queuedWriteHandler(writeQueue, handleDelete(s)), "id"),
 		)
 	}
 
@@ -802,7 +808,7 @@ Examples:
 				mcp.WithOpenWorldHintAnnotation(false),
 				mcp.WithNumber("id", mcp.Required(), mcp.Description("Observation ID to pin")),
 			),
-			handlePin(s, true),
+			rejectVendorWrites(cfg, handlePin(s, true), "id"),
 		)
 	}
 	if shouldRegister("mem_unpin", allowlist) {
@@ -817,7 +823,7 @@ Examples:
 				mcp.WithOpenWorldHintAnnotation(false),
 				mcp.WithNumber("id", mcp.Required(), mcp.Description("Observation ID to unpin")),
 			),
-			handlePin(s, false),
+			rejectVendorWrites(cfg, handlePin(s, false), "id"),
 		)
 	}
 
@@ -904,28 +910,34 @@ Examples:
 
 	// ─── mem_get_observation (profile: agent, eager) ────────────────────
 	if shouldRegister("mem_get_observation", allowlist) {
-		srv.AddTool(
-			mcp.NewTool("mem_get_observation",
-				mcp.WithDescription("Get the full content of a specific observation by ID. Use when you need the complete, untruncated content of an observation found via mem_search or mem_timeline."),
-				mcp.WithTitleAnnotation("Get Observation"),
-				mcp.WithReadOnlyHintAnnotation(true),
-				mcp.WithDestructiveHintAnnotation(false),
-				mcp.WithIdempotentHintAnnotation(true),
-				mcp.WithOpenWorldHintAnnotation(false),
-				mcp.WithNumber("id",
-					mcp.Required(),
-					mcp.Description("The observation ID to retrieve"),
-				),
-				mcp.WithBoolean("include_history",
-					mcp.Description("When true, render the observation's bounded version history: the 50 most recent prior title/content snapshots, oldest first, with version_count set to the total stored count in the envelope. When older versions are omitted, the envelope also carries history_truncated, history_from_version, and a history_cursor continuation value. Omit for the historical default output."),
-				),
-				mcp.WithNumber("history_cursor",
-					mcp.Description("Optional non-negative integer cursor returned as history_cursor by a previous truncated include_history response; submit it in a follow-up call to fetch the older page. Omit for the most recent page."),
-				),
-				mcp.WithString("project",
-					mcp.Description("Optional project for response context, validated against known projects. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership."),
-				),
+		getObservationOptions := []mcp.ToolOption{
+			mcp.WithDescription(describeWithVendor(cfg, "Get the full content of a specific observation by ID. Use when you need the complete, untruncated content of an observation found via mem_search or mem_timeline.", vendorGetObservationDescription)),
+			mcp.WithTitleAnnotation("Get Observation"),
+			mcp.WithReadOnlyHintAnnotation(true),
+			mcp.WithDestructiveHintAnnotation(false),
+			mcp.WithIdempotentHintAnnotation(true),
+			mcp.WithOpenWorldHintAnnotation(false),
+			mcp.WithNumber("id",
+				mcp.Required(),
+				mcp.Description("The observation ID to retrieve"),
 			),
+			mcp.WithBoolean("include_history",
+				mcp.Description("When true, render the observation's bounded version history: the 50 most recent prior title/content snapshots, oldest first, with version_count set to the total stored count in the envelope. When older versions are omitted, the envelope also carries history_truncated, history_from_version, and a history_cursor continuation value. Omit for the historical default output."),
+			),
+			mcp.WithNumber("history_cursor",
+				mcp.Description("Optional non-negative integer cursor returned as history_cursor by a previous truncated include_history response; submit it in a follow-up call to fetch the older page. Omit for the most recent page."),
+			),
+			mcp.WithString("project",
+				mcp.Description("Optional project for response context, validated against known projects. Omit to use the process override or cwd detection. ID-based lookup is not filtered by project ownership."),
+			),
+		}
+		if cfg.Vendor != nil {
+			getObservationOptions = append(getObservationOptions, mcp.WithString("layer",
+				mcp.Description("Optional layer of the observation: \"vendor\" fetches the vendor memory with this numeric id. Omit for local memories."),
+			))
+		}
+		srv.AddTool(
+			mcp.NewTool("mem_get_observation", getObservationOptions...),
 			handleGetObservation(s, cfg, activity),
 		)
 	}
@@ -1278,7 +1290,7 @@ ERROR: Returns IsError=true if IDs are unknown, relation is invalid, or cross-pr
 					mcp.Description("Your model identifier for provenance (e.g. \"claude-haiku-4-5\")"),
 				),
 			),
-			handleCompare(s, activity),
+			rejectVendorWrites(cfg, handleCompare(s, activity), "memory_id_a", "memory_id_b"),
 		)
 	}
 }
@@ -1416,6 +1428,18 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 		sessionID := defaultSessionID(project)
 		activity.RecordToolCall(sessionID)
 
+		// The vendor query runs in parallel with the local one, under its own
+		// timeout; the client's project, scope and org never reach the vendor.
+		var vendorSearch <-chan vendorSearchOutcome
+		if cfg.Vendor != nil {
+			if limit <= 0 {
+				limit = 10
+			}
+			vendorCtx, cancelVendor := context.WithCancel(ctx)
+			defer cancelVendor()
+			vendorSearch = startVendorSearch(vendorCtx, cfg.Vendor, query, layers.SearchOptions{Type: typ, MatchMode: matchMode, Limit: limit})
+		}
+
 		results, relationsMap, err := agentops.SearchPreviews(ctx, s, query, store.SearchOptions{
 			Type:      typ,
 			Project:   searchProject,
@@ -1426,6 +1450,14 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 		})
 		if err != nil {
 			return mcp.NewToolResultError(fmt.Sprintf("Search error: %s. Try simpler keywords.", err)), nil
+		}
+
+		if vendorSearch != nil {
+			return federatedSearch{
+				store: s, detRes: detRes, project: project, query: query, limit: limit, compact: compact,
+				local: results, relations: relationsMap, vendor: <-vendorSearch,
+				activity: activity, sessionID: sessionID,
+			}.result(ctx)
 		}
 
 		if len(results) == 0 {
@@ -1442,107 +1474,18 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 		}
 
 		var b strings.Builder
-		if !compact {
-			fmt.Fprintf(&b, "Found %d memories:\n\n", len(results))
-		}
+		fmt.Fprintf(&b, "Found %d memories:\n\n", len(results))
 		anyTruncated := false
 		structuredResults := make([]map[string]any, 0, len(results))
 		for i, r := range results {
-			projectDisplay := ""
-			if r.Project != nil {
-				projectDisplay = fmt.Sprintf(" | project: %s", *r.Project)
-			}
-			preview := r.Preview
-			if r.Truncated {
+			if writeLocalSearchBlock(&b, i+1, r, relationsMap) {
 				anyTruncated = true
-				preview += " [preview]"
 			}
-			stateDisplay := ""
-			if r.State() == store.ObservationStateNeedsReview {
-				stateDisplay = " | state: needs_review"
-			}
-			if !compact {
-				fmt.Fprintf(&b, "[%d] #%d (%s) — %s\n    %s\n    %s%s | scope: %s%s\n",
-					i+1, r.ID, r.Type, r.Title,
-					preview,
-					timeutil.FormatLocal(r.CreatedAt), projectDisplay, r.Scope, stateDisplay)
-			}
-			entry := map[string]any{
-				"id":      r.ID,
-				"sync_id": r.SyncID,
-				"title":   r.Title,
-				"type":    r.Type,
-				"state":   r.State(),
-				"scope":   r.Scope,
-				"pinned":  r.Pinned,
-			}
-			if r.Project != nil {
-				entry["project"] = *r.Project
-			}
-			if r.TopicKey != nil && *r.TopicKey != "" {
-				entry["topic_key"] = *r.TopicKey
-			}
-			if r.Org != nil {
-				entry["org"] = *r.Org
-			}
-			if r.ReviewAfter != nil {
-				entry["review_after"] = *r.ReviewAfter
-			}
-			structuredResults = append(structuredResults, entry)
-
-			// Append relation annotations. Skip orphaned (filtered by store).
-			//
-			// Annotation format contract (REQ-012, Design §7):
-			//   supersedes: #<id> (<title>)            judged supersedes
-			//   superseded_by: #<id> (<title>)         judged superseded_by
-			//   conflicts: #<id> (<title>)             judged conflicts_with
-			//   conflict: contested by #<id> (pending) pending (UNCHANGED from Phase 1)
-			//
-			// <id> is the observation's integer primary key. <title> is the related
-			// observation's title; "(deleted)" when the observation is missing or soft-deleted.
-			// Prefixes (supersedes:, superseded_by:, conflicts:) are stable across Phase 3.
-			if rels, ok := relationsMap[r.SyncID]; ok {
-				if !compact {
-					for _, rel := range rels.AsSource {
-						switch {
-						case rel.Relation == store.RelationSupersedes && rel.JudgmentStatus == store.JudgmentStatusJudged:
-							title := rel.TargetTitle
-							if rel.TargetMissing || title == "" {
-								title = "deleted"
-							}
-							fmt.Fprintf(&b, "    supersedes: #%d (%s)\n", rel.TargetIntID, title)
-						case rel.Relation == store.RelationConflictsWith && rel.JudgmentStatus == store.JudgmentStatusJudged:
-							title := rel.TargetTitle
-							if rel.TargetMissing || title == "" {
-								title = "deleted"
-							}
-							fmt.Fprintf(&b, "    conflicts: #%d (%s)\n", rel.TargetIntID, title)
-						case rel.JudgmentStatus == store.JudgmentStatusPending:
-							// UNCHANGED from Phase 1 — byte-for-byte preserved.
-							fmt.Fprintf(&b, "    conflict: contested by #%s (pending)\n", rel.TargetID)
-						}
-					}
-					for _, rel := range rels.AsTarget {
-						switch {
-						case rel.Relation == store.RelationSupersedes && rel.JudgmentStatus == store.JudgmentStatusJudged:
-							title := rel.SourceTitle
-							if rel.SourceMissing || title == "" {
-								title = "deleted"
-							}
-							fmt.Fprintf(&b, "    superseded_by: #%d (%s)\n", rel.SourceIntID, title)
-						case rel.JudgmentStatus == store.JudgmentStatusPending:
-							// UNCHANGED from Phase 1 — byte-for-byte preserved.
-							fmt.Fprintf(&b, "    conflict: contested by #%s (pending)\n", rel.SourceID)
-						}
-					}
-				}
-			}
-			if !compact {
-				b.WriteString("\n")
-			}
+			structuredResults = append(structuredResults, localSearchEntry(r))
+			b.WriteString("\n")
 		}
-		if !compact && anyTruncated {
-			fmt.Fprintf(&b, "---\nResults above are previews (300 chars). To read the full content of a specific memory, call mem_get_observation(id: <ID>).\n")
+		if anyTruncated {
+			b.WriteString(searchPreviewFooter)
 		}
 
 		resultText := b.String()
@@ -1553,6 +1496,105 @@ func handleSearch(s *store.Store, cfg MCPConfig, activity *SessionActivity) serv
 		// JW4: use respondWithProject for the success path (REQ-314).
 		return respondWithProject(detRes, resultText, map[string]any{"results": structuredResults}), nil
 	}
+}
+
+const searchPreviewFooter = "---\nResults above are previews (300 chars). To read the full content of a specific memory, call mem_get_observation(id: <ID>).\n"
+
+// writeLocalSearchBlock renders one local search result and its relation
+// annotations, without the blank line that ends the block. It reports whether
+// the preview was truncated.
+func writeLocalSearchBlock(b *strings.Builder, n int, r store.SearchPreviewResult, relationsMap map[string]store.ObservationRelations) bool {
+	projectDisplay := ""
+	if r.Project != nil {
+		projectDisplay = fmt.Sprintf(" | project: %s", *r.Project)
+	}
+	preview := r.Preview
+	if r.Truncated {
+		preview += " [preview]"
+	}
+	stateDisplay := ""
+	if r.State() == store.ObservationStateNeedsReview {
+		stateDisplay = " | state: needs_review"
+	}
+	fmt.Fprintf(b, "[%d] #%d (%s) — %s\n    %s\n    %s%s | scope: %s%s\n",
+		n, r.ID, r.Type, r.Title,
+		preview,
+		timeutil.FormatLocal(r.CreatedAt), projectDisplay, r.Scope, stateDisplay)
+
+	// Append relation annotations. Skip orphaned (filtered by store).
+	//
+	// Annotation format contract (REQ-012, Design §7):
+	//   supersedes: #<id> (<title>)            judged supersedes
+	//   superseded_by: #<id> (<title>)         judged superseded_by
+	//   conflicts: #<id> (<title>)             judged conflicts_with
+	//   conflict: contested by #<id> (pending) pending (UNCHANGED from Phase 1)
+	//
+	// <id> is the observation's integer primary key. <title> is the related
+	// observation's title; "(deleted)" when the observation is missing or soft-deleted.
+	// Prefixes (supersedes:, superseded_by:, conflicts:) are stable across Phase 3.
+	rels, ok := relationsMap[r.SyncID]
+	if !ok {
+		return r.Truncated
+	}
+	for _, rel := range rels.AsSource {
+		switch {
+		case rel.Relation == store.RelationSupersedes && rel.JudgmentStatus == store.JudgmentStatusJudged:
+			title := rel.TargetTitle
+			if rel.TargetMissing || title == "" {
+				title = "deleted"
+			}
+			fmt.Fprintf(b, "    supersedes: #%d (%s)\n", rel.TargetIntID, title)
+		case rel.Relation == store.RelationConflictsWith && rel.JudgmentStatus == store.JudgmentStatusJudged:
+			title := rel.TargetTitle
+			if rel.TargetMissing || title == "" {
+				title = "deleted"
+			}
+			fmt.Fprintf(b, "    conflicts: #%d (%s)\n", rel.TargetIntID, title)
+		case rel.JudgmentStatus == store.JudgmentStatusPending:
+			// UNCHANGED from Phase 1 — byte-for-byte preserved.
+			fmt.Fprintf(b, "    conflict: contested by #%s (pending)\n", rel.TargetID)
+		}
+	}
+	for _, rel := range rels.AsTarget {
+		switch {
+		case rel.Relation == store.RelationSupersedes && rel.JudgmentStatus == store.JudgmentStatusJudged:
+			title := rel.SourceTitle
+			if rel.SourceMissing || title == "" {
+				title = "deleted"
+			}
+			fmt.Fprintf(b, "    superseded_by: #%d (%s)\n", rel.SourceIntID, title)
+		case rel.JudgmentStatus == store.JudgmentStatusPending:
+			// UNCHANGED from Phase 1 — byte-for-byte preserved.
+			fmt.Fprintf(b, "    conflict: contested by #%s (pending)\n", rel.SourceID)
+		}
+	}
+	return r.Truncated
+}
+
+// localSearchEntry is the structured mem_search entry of a local result.
+func localSearchEntry(r store.SearchPreviewResult) map[string]any {
+	entry := map[string]any{
+		"id":      r.ID,
+		"sync_id": r.SyncID,
+		"title":   r.Title,
+		"type":    r.Type,
+		"state":   r.State(),
+		"scope":   r.Scope,
+		"pinned":  r.Pinned,
+	}
+	if r.Project != nil {
+		entry["project"] = *r.Project
+	}
+	if r.TopicKey != nil && *r.TopicKey != "" {
+		entry["topic_key"] = *r.TopicKey
+	}
+	if r.Org != nil {
+		entry["org"] = *r.Org
+	}
+	if r.ReviewAfter != nil {
+		entry["review_after"] = *r.ReviewAfter
+	}
+	return entry
 }
 
 func handlePin(s *store.Store, pinned bool) server.ToolHandlerFunc {
@@ -2470,6 +2512,16 @@ func handleTimeline(s *store.Store, cfg MCPConfig, activities ...*SessionActivit
 func handleGetObservation(s *store.Store, cfg MCPConfig, activities ...*SessionActivity) server.ToolHandlerFunc {
 	activity := recoveryActivity(activities)
 	return func(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if cfg.Vendor != nil {
+			vendorID, isVendor, errResult := vendorObservationID(req)
+			if errResult != nil {
+				return errResult, nil
+			}
+			if isVendor {
+				return handleGetVendorObservation(ctx, s, cfg, activity, req, vendorID)
+			}
+		}
+
 		id, err := int64Arg(req, "id", 0)
 		if err != nil {
 			return mcp.NewToolResultError(err.Error()), nil
