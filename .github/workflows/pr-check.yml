@@ -43,6 +43,9 @@ jobs:
   check-issue-reference:
     name: Check Issue Reference
     runs-on: ubuntu-latest
+    # Upstream contribution policy (approved issue, type:* label) applies only
+    # to Gentleman-Programming/engram; the fork has no such issues or labels.
+    if: github.repository == 'Gentleman-Programming/engram'
     steps:
       - name: Check out trusted base revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -120,6 +123,9 @@ jobs:
     name: Check Issue Has status:approved
     runs-on: ubuntu-latest
     needs: check-issue-reference
+    # Upstream contribution policy (approved issue, type:* label) applies only
+    # to Gentleman-Programming/engram; the fork has no such issues or labels.
+    if: github.repository == 'Gentleman-Programming/engram'
     steps:
       - name: Check out trusted base revision
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6

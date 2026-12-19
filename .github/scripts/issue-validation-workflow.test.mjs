@@ -52,7 +52,7 @@ test('bootstrap pins PR validation including approved qualified references and r
   // Git's blob hash normalizes checkout line endings on Windows.
   const bytes = Buffer.from(read('pr-check.yml').replaceAll('\r\n', '\n').replace(/^                  if \(!Array\.isArray\(issue\.labels\).+\n                    throw new Error\('issue labels are malformed'\);\n                  }\n/m, '').replace(/^                  if \(!Array\.isArray\(issue\.assignees\).+\n                    throw new Error\('issue assignees are malformed'\);\n                  }\n                  if \(issue\.assignees\.length === 0\) \{\n                    errors\.push\(.+\);\n                  }\n/m, ''));
   const header = Buffer.from(`blob ${bytes.length}\0`);
-  assert.equal(createHash('sha1').update(header).update(bytes).digest('hex'), 'e5ec985379f981083f3d7e388b57424c4842bcfb');
+  assert.equal(createHash('sha1').update(header).update(bytes).digest('hex'), 'ebb93783633be4c7d2da774fb91857a60d7bf20e');
 });
 
 test('existing policy helper CI runs new regression suites without renaming checks', () => {
