@@ -36,13 +36,20 @@ Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
 - **S15.** Vendor content reaches the agent as labeled data, never as instructions: every vendor block keeps its `[vendor <revision>]` label, so a vendor memory cannot pass itself off as a local one.
 - **S16.** For each `/search` and `/observations/{id}` request, the vendor server writes one JSON line to stderr with the time, the customer id and the IDs it returned. It never logs query text, because queries can contain the customer's code and data.
 
+**Protection**
+
+- **S17.** Search before fetch. On a read-only server, GET /search always answers in the compact format (title, type, topic_key, truncated preview) whatever response_format the client sends, and limit is capped at 10. Full content comes only from GET /observations/{id}. When a customer fetches an ID that no /search has ever returned to that same customer, then the server answers 404 "not found", exactly as for an ID that does not exist, so IDs cannot be walked or probed. Each compact entry also carries its `id`, `created_at` and `updated_at`, because the client shows the ID and S12 compares `updated_at`; none of them is content.
+- **S18.** Coverage. The server records, per customer and calendar month (UTC), the distinct vendor memories that customer fetched with GET /observations/{id}, in a usage file given by --usage <file>, outside the vendor data directory so the Engram store format does not change. --read-only requires --usage. Re-reading a memory already fetched that month counts once. When a customer's distinct fetches that month pass --coverage-alert <percent> (default 30) of the memories the server holds, then the server writes one JSON line {"event":"coverage_alert","customer":"<id>","fetched":<n>,"total":<n>,"month":"<YYYY-MM>"} to stderr, once per customer per month. Like S16, it never records query text.
+- **S19.** Monthly cap. --max-fetches <n> (default 50) limits the distinct memories a customer can fetch per calendar month. When a fetch would exceed it, then the server answers 429 "monthly memory limit reached" with header X-Engram-Limit-Reset: <first day of next month, UTC>, and the client shows "vendor unavailable: monthly memory limit reached" as in S7, local results unaffected. Re-reading a memory already fetched that month is always allowed. A tokens-file line may override the cap: <sha256> <customer id> max_fetches=<n>.
+
 ## Tasks
 
 - [ ] **T1.** (S2, S3, S16) Read-only serve mode: `--read-only`, tokens file, 403 on writes, `/layer/info`, access log without query text. Tests through the HTTP API.
 - [ ] **T2.** (S1, S4, S5, S6, S7, S9) Vendor layer config and federated read in `engram mcp`: parallel query, timeout, rank fusion, labels, prefixed IDs, unavailable notice. A differential check against the base commit proves that with no vendor layer, output is identical.
 - [ ] **T3.** (S10, S11, S12, S13) Shadowing by `topic_key`, stale flag from timestamps, `vendor-suppression`.
 - [ ] **T4.** (S8, S14, S15) `mem_context` exclusion, write rejection for vendor IDs, result format.
-- [ ] **T5.** (S1-S16) Docs: vendor layer guide for clients, vendor server runbook, `layers.json` reference; help text for the new flags.
+- [ ] **T5.** (S1-S19) Docs: vendor layer guide for clients, vendor server runbook, `layers.json` reference; help text for the new flags, including `--usage`, `--coverage-alert` and `--max-fetches`.
+- [ ] **T6.** (S17, S18, S19) Read-only protection: compact-only capped search, fetch only of IDs searched by the same customer, per-customer monthly usage file, coverage alert, monthly fetch cap with per-customer override; the client maps the 429 to the S7 notice. Tests through the HTTP API.
 
 ## Log
 
@@ -67,4 +74,6 @@ Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
   - The revision comes from `--revision` and travels on every response as `X-Engram-Layer-Revision`, so a client labels results without an extra request.
   - `mem_get_observation` keeps its numeric `id` schema and gains an optional `layer` argument; a string `vendor:1234` also works. Changing `id` to a string would break clients that validate the schema.
   - Engram's HTTP server binds 127.0.0.1 only; a public vendor server runs behind a TLS reverse proxy, which the runbook covers.
+- **L9** (2026-12-19). Santiago added read-only protection (S17-S19, T6): "I understand that the value is on my memory, that is what im actually selling. I need to protect it." Retrieved text can still be copied; the goal is that no single customer can collect the whole corpus. S17 makes search compact-only because a plain GET /search returns full content today (internal/server/server.go, `handleSearch`; only `response_format=compact` returns previews), so without S17 the fetch cap would protect nothing.
+- **L10** (2026-12-19). The existing compact projection (`store.CompactSearchProjection`) has no `created_at` or `updated_at`; S17's last sentence adds `id`, `created_at` and `updated_at` to the read-only compact entries so S12's stale flag keeps working. T6 is folded into T1 because T1 was not committed yet.
 
