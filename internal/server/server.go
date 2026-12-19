@@ -108,6 +108,8 @@ type Server struct {
 	instanceID        string
 	sessionOwnedToken string
 	onReady           func(net.Addr) error
+	// readOnly, when set, replaces the full router (engram serve --read-only).
+	readOnly http.Handler
 }
 
 func New(s *store.Store, port int) *Server {
@@ -501,7 +503,9 @@ func (s *Server) Handler() http.Handler {
 			}
 			r = r.WithContext(context.WithValue(r.Context(), ownedAuthKey{}, true))
 		}
-		if timing := beginHTTPWriteTiming(r); timing != nil {
+		if s.readOnly != nil {
+			s.readOnly.ServeHTTP(w, r)
+		} else if timing := beginHTTPWriteTiming(r); timing != nil {
 			writer := &timedResponseWriter{ResponseWriter: w}
 			r = r.WithContext(context.WithValue(r.Context(), httpWriteTimingKey{}, timing))
 			s.mux.ServeHTTP(writer, r)

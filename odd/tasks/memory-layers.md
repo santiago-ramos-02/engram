@@ -44,12 +44,12 @@ Branch: `feat/memory-layers` on `santiago-ramos-02/engram`. PRs: none yet.
 
 ## Tasks
 
-- [ ] **T1.** (S2, S3, S16) Read-only serve mode: `--read-only`, tokens file, 403 on writes, `/layer/info`, access log without query text. Tests through the HTTP API.
+- [x] **T1.** (S2, S3, S16) Read-only serve mode: `--read-only`, tokens file, 403 on writes, `/layer/info`, access log without query text. Tests through the HTTP API. Evidence: `go test ./internal/server -run 'ReadOnlyLayer|WithoutReadOnlyLayer' -count=1` ok (20 tests); `go test ./cmd/engram -run 'ReadOnly|TestResolveServeOptions' -count=1` ok.
 - [x] **T2.** (S1, S4, S5, S6, S7, S9) Vendor layer config and federated read in `engram mcp`: parallel query, timeout, rank fusion, labels, prefixed IDs, unavailable notice. A differential check against the base commit proves that with no vendor layer, output is identical. Evidence: `go test ./internal/layers -count=1` ok (15 tests); `go test ./internal/mcp -count=1` ok on the first pass (whole package); focused vendor run ok (70 tests) after the compact-envelope change.
 - [x] **T3.** (S10, S11, S12, S13) Shadowing by `topic_key`, stale flag from timestamps, `vendor-suppression`. Evidence: shadowing, stale and suppression tests in `internal/mcp/vendor_layer_test.go` and `internal/layers/layers_test.go` pass.
 - [x] **T4.** (S8, S14, S15) `mem_context` exclusion, write rejection for vendor IDs, result format. Evidence: `TestMemContextNeverIncludesVendor*`, the vendor write-rejection tests (fake vendor saw no request, local memory unchanged) and the S15 forged-content test pass.
 - [ ] **T5.** (S1-S19) Docs: vendor layer guide for clients, vendor server runbook, `layers.json` reference; help text for the new flags, including `--usage`, `--coverage-alert` and `--max-fetches`.
-- [ ] **T6.** (S17, S18, S19) Read-only protection: compact-only capped search, fetch only of IDs searched by the same customer, per-customer monthly usage file, coverage alert, monthly fetch cap with per-customer override; the client maps the 429 to the S7 notice. Tests through the HTTP API.
+- [x] **T6.** (S17, S18, S19) Read-only protection: compact-only capped search, fetch only of IDs searched by the same customer, per-customer monthly usage file, coverage alert, monthly fetch cap with per-customer override; the client maps the 429 to the S7 notice. Tests through the HTTP API. Evidence: same runs; server-side RED was not observed (code written before tests), replaced by six deliberate breaks that each failed their test; client 429 tests pass.
 
 ## Log
 

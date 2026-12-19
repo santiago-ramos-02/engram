@@ -37,6 +37,7 @@ import (
 	"github.com/Gentleman-Programming/engram/v3/internal/cloud/syncguidance"
 	"github.com/Gentleman-Programming/engram/v3/internal/cloudconfig"
 	"github.com/Gentleman-Programming/engram/v3/internal/diagnostic"
+	"github.com/Gentleman-Programming/engram/v3/internal/layers"
 	"github.com/Gentleman-Programming/engram/v3/internal/mcp"
 	"github.com/Gentleman-Programming/engram/v3/internal/obsidian"
 	"github.com/Gentleman-Programming/engram/v3/internal/project"
@@ -986,6 +987,12 @@ var localServeTraceEpoch = time.Now()
 // (foreground mode). It owns the store, server, autosync, and signal loop.
 func serveWith(cfg store.Config, options serveOptions) error {
 	var err error
+	var readOnlyLayer server.ReadOnlyLayer
+	if options.readOnly {
+		if readOnlyLayer, err = readOnlyServeLayer(cfg, options); err != nil {
+			return err
+		}
+	}
 	var ownedListener net.Listener
 	if options.sessionOwned {
 		ownedListener, err = inheritedOwnedListener()
@@ -1000,7 +1007,9 @@ func serveWith(cfg store.Config, options serveOptions) error {
 	detachedDaemon := readyFile != "" && readyToken != ""
 	var startup *server.LocalStartup
 	var trace *store.StartupTrace
-	if !options.sessionOwned && options.socketPath == "" && options.port > 0 && !detachedDaemon {
+	// A read-only server skips the early bind: its "starting" answers would
+	// lack the layer revision header every vendor response carries.
+	if !options.sessionOwned && !options.readOnly && options.socketPath == "" && options.port > 0 && !detachedDaemon {
 		if os.Getenv("ENGRAM_STARTUP_PHASES") == "1" {
 			trace = store.NewStartupTrace(os.Stderr, localServeTraceEpoch)
 		}
@@ -1064,6 +1073,11 @@ func serveWith(cfg store.Config, options serveOptions) error {
 	if startup != nil {
 		srv.UseLocalStartup(startup)
 	}
+	if options.readOnly {
+		if err := srv.SetReadOnlyLayer(readOnlyLayer); err != nil {
+			return err
+		}
+	}
 	if options.sessionOwned {
 		srv.SetSessionOwnedToken(os.Getenv("ENGRAM_TOKEN"))
 		if ownedListener != nil {
@@ -1105,7 +1119,13 @@ func serveWith(cfg store.Config, options serveOptions) error {
 	// handler can call mgrStop() before os.Exit, giving the manager time to
 	// release its sync lease.
 	fallback := storeSyncStatusProvider{store: s, defaultProject: resolveServeSyncStatusProject(), cfg: cfg}
-	mgr, mgrStop := tryStartAutosync(ctx, s, cfg)
+	// The vendor data directory holds only vendor memories; cloud sync never
+	// writes into it.
+	var mgr autosyncStatusProvider
+	var mgrStop func()
+	if !options.readOnly {
+		mgr, mgrStop = tryStartAutosync(ctx, s, cfg)
+	}
 	if mgr != nil {
 		srv.SetSyncStatus(&autosyncStatusAdapter{mgr: mgr, fallback: fallback})
 	} else {
@@ -1173,9 +1193,20 @@ type serveOptions struct {
 	sessionOwned bool
 	port         int
 	socketPath   string
+	// readOnly serves the vendor layer (--read-only --tokens --revision
+	// --usage). Zero coverageAlert and maxFetches take the server defaults.
+	readOnly      bool
+	tokensFile    string
+	revision      string
+	usageFile     string
+	coverageAlert int
+	maxFetches    int
 }
 
 func resolveServeOptions(args []string) (serveOptions, error) {
+	if slices.Contains(args, "--read-only") && slices.Contains(args, "--session-owned") {
+		return serveOptions{}, fmt.Errorf("--read-only cannot be combined with --session-owned")
+	}
 	owned, err := validateSessionOwned(args)
 	if err != nil {
 		return serveOptions{}, err
@@ -1185,6 +1216,7 @@ func resolveServeOptions(args []string) (serveOptions, error) {
 	}
 	options := serveOptions{port: 7437, socketPath: strings.TrimSpace(os.Getenv("ENGRAM_SOCKET"))}
 	portExplicit := false
+	var coverageAlert, maxFetches string
 	if p := strings.TrimSpace(os.Getenv("ENGRAM_PORT")); p != "" {
 		if n, err := strconv.ParseUint(p, 10, 16); err == nil && n > 0 {
 			options.port = int(n)
@@ -1206,6 +1238,38 @@ func resolveServeOptions(args []string) (serveOptions, error) {
 			if options.socketPath == "" {
 				return serveOptions{}, fmt.Errorf("--socket requires a path")
 			}
+		case arg == "--read-only":
+			options.readOnly = true
+		case arg == "--tokens" || strings.HasPrefix(arg, "--tokens="):
+			value, next, err := serveFlagValue(args, i, "--tokens", "a path")
+			if err != nil {
+				return serveOptions{}, err
+			}
+			options.tokensFile, i = value, next
+		case arg == "--revision" || strings.HasPrefix(arg, "--revision="):
+			value, next, err := serveFlagValue(args, i, "--revision", "a value")
+			if err != nil {
+				return serveOptions{}, err
+			}
+			options.revision, i = value, next
+		case arg == "--usage" || strings.HasPrefix(arg, "--usage="):
+			value, next, err := serveFlagValue(args, i, "--usage", "a path")
+			if err != nil {
+				return serveOptions{}, err
+			}
+			options.usageFile, i = value, next
+		case arg == "--coverage-alert" || strings.HasPrefix(arg, "--coverage-alert="):
+			value, next, err := serveFlagValue(args, i, "--coverage-alert", "a value")
+			if err != nil {
+				return serveOptions{}, err
+			}
+			coverageAlert, i = value, next
+		case arg == "--max-fetches" || strings.HasPrefix(arg, "--max-fetches="):
+			value, next, err := serveFlagValue(args, i, "--max-fetches", "a value")
+			if err != nil {
+				return serveOptions{}, err
+			}
+			maxFetches, i = value, next
 		default:
 			if n, err := strconv.Atoi(arg); err == nil {
 				options.port = n
@@ -1218,6 +1282,9 @@ func resolveServeOptions(args []string) (serveOptions, error) {
 
 	if options.socketPath != "" && portExplicit {
 		return serveOptions{}, fmt.Errorf("socket transport cannot be combined with an explicit TCP port")
+	}
+	if err := validateReadOnlyServe(&options, coverageAlert, maxFetches); err != nil {
+		return serveOptions{}, err
 	}
 	return options, nil
 }
@@ -1353,7 +1420,7 @@ func cmdMCP(cfg store.Config) {
 	}
 	defer stopAutosync()
 
-	mcpCfg := mcp.MCPConfig{DefaultProject: projectOverride, Version: version}
+	mcpCfg := mcp.MCPConfig{DefaultProject: projectOverride, Version: version, Vendor: layers.Load(cfg.DataDir)}
 	// Setup uses agent. A host-wide core selection also covers its plugin hooks.
 	if os.Getenv("ENGRAM_PROFILE") == "core" && (toolsFilter == "" || toolsFilter == "agent") {
 		toolsFilter = "core"
@@ -4149,6 +4216,18 @@ Usage:
 Commands:
   serve [port]       Start HTTP API server (default: 7437)
   serve --session-owned  Private ephemeral HTTP server; requires ENGRAM_TOKEN, stops on stdin EOF
+  serve [port] --read-only --tokens FILE --revision REV --usage FILE
+        [--coverage-alert PERCENT] [--max-fetches N]
+                     Read-only vendor layer: serves only /health, /layer/info, /search
+                     (compact previews, at most 10) and /observations/{id} (only IDs a
+                     search returned to that customer); writes get 403.
+                     --tokens: one "<sha256 hex of token> <customer id> [max_fetches=N]"
+                       per line, re-read on every request
+                     --usage: per-customer monthly fetch record, outside the data dir
+                     --coverage-alert: stderr alert when a customer fetches this %% of
+                       the memories in a month (default 30)
+                     --max-fetches: distinct memories per customer per month (default 50)
+                     Logs JSON access lines to stderr, never the query text
   run [-d] [-p PORT]  Start the HTTP API daemon; -d detaches to the background, records
                      the pidfile under the data dir and prints PID and port; without -d it
                      serves in the foreground exactly like serve
