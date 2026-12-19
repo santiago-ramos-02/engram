@@ -70,6 +70,7 @@ func rejectVendorWrites(cfg MCPConfig, handler server.ToolHandlerFunc, idKeys ..
 }
 
 func vendorLabel(revision string) string {
+	revision = oneLine(revision)
 	if revision == "" {
 		return "[vendor]"
 	}
@@ -77,6 +78,7 @@ func vendorLabel(revision string) string {
 }
 
 func vendorShadowRef(id int64, revision string) string {
+	revision = oneLine(revision)
 	if revision == "" {
 		return fmt.Sprintf("vendor:%d", id)
 	}
@@ -84,9 +86,15 @@ func vendorShadowRef(id int64, revision string) string {
 }
 
 // oneLine keeps vendor text on its own line so it cannot start a block of
-// its own.
+// its own. strings.Fields also splits on Unicode line separators.
 func oneLine(s string) string {
-	return strings.Join(strings.Fields(strings.NewReplacer("\r", " ", "\n", " ").Replace(s)), " ")
+	return strings.Join(strings.Fields(s), " ")
+}
+
+// vendorTime renders a vendor timestamp on one line: FormatLocal returns a
+// timestamp it cannot parse unchanged, line breaks included.
+func vendorTime(s string) string {
+	return oneLine(timeutil.FormatLocal(s))
 }
 
 // indentVendorContent indents every continuation line of vendor content, so
@@ -336,7 +344,7 @@ func writeVendorSearchBlock(b *strings.Builder, n int, r layers.SearchEntry, rev
 	fmt.Fprintf(b, "[%d] %s%d %s (%s) — %s\n    %s\n    %s%s | scope: %s\n",
 		n, vendorRefPrefix, r.ID, vendorLabel(revision), oneLine(r.Type), oneLine(r.Title),
 		indentVendorContent(preview),
-		timeutil.FormatLocal(r.CreatedAt), projectDisplay, oneLine(r.Scope))
+		vendorTime(r.CreatedAt), projectDisplay, oneLine(r.Scope))
 	return r.Truncated
 }
 
@@ -419,16 +427,19 @@ func handleGetVendorObservation(ctx context.Context, s *store.Store, cfg MCPConf
 		return readProjectErrorResult(activity, detRes, detErr), nil
 	}
 
-	var meta strings.Builder
+	// Every metadata line comes before the content and every content line is
+	// indented, so vendor content cannot forge metadata or another result.
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s%d %s [%s] %s", vendorRefPrefix, id, vendorLabel(revision), oneLine(obs.Type), oneLine(obs.Title))
 	if obs.Project != nil {
-		meta.WriteString("\nProject: " + oneLine(*obs.Project))
+		b.WriteString("\nProject: " + oneLine(*obs.Project))
 	}
-	meta.WriteString("\nScope: " + oneLine(obs.Scope))
+	b.WriteString("\nScope: " + oneLine(obs.Scope))
 	if obs.TopicKey != nil {
-		meta.WriteString("\nTopic: " + oneLine(*obs.TopicKey))
+		b.WriteString("\nTopic: " + oneLine(*obs.TopicKey))
 	}
-	text := fmt.Sprintf("%s%d %s [%s] %s\n%s%s\nCreated: %s",
-		vendorRefPrefix, id, vendorLabel(revision), oneLine(obs.Type), oneLine(obs.Title),
-		obs.Content, meta.String(), timeutil.FormatLocal(obs.CreatedAt))
+	b.WriteString("\nCreated: " + vendorTime(obs.CreatedAt))
+	b.WriteString("\n    " + indentVendorContent(obs.Content))
+	text := b.String()
 	return respondWithProject(detRes, text, map[string]any{"layer": "vendor", "revision": revision}), nil
 }

@@ -2,6 +2,8 @@ package layers
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -84,6 +86,9 @@ func TestLoadProblemsBecomeSearchErrorsInsteadOfStartupFailures(t *testing.T) {
 		{"missing token_env", `{"vendor": {"url": "https://memories.example.com"}}`, nil, "token_env is required"},
 		{"bad url scheme", `{"vendor": {"url": "ftp://memories.example.com", "token_env": "VENDOR_TOKEN"}}`, map[string]string{"VENDOR_TOKEN": "secret"}, "invalid vendor url"},
 		{"url without host", `{"vendor": {"url": "https://", "token_env": "VENDOR_TOKEN"}}`, map[string]string{"VENDOR_TOKEN": "secret"}, "invalid vendor url"},
+		{"plain http to a remote host", `{"vendor": {"url": "http://memories.example.com", "token_env": "VENDOR_TOKEN"}}`, map[string]string{"VENDOR_TOKEN": "secret"}, "vendor url must use https"},
+		{"plain http to a private address", `{"vendor": {"url": "http://10.0.0.7:7437", "token_env": "VENDOR_TOKEN"}}`, map[string]string{"VENDOR_TOKEN": "secret"}, "vendor url must use https"},
+		{"plain http to a localhost lookalike", `{"vendor": {"url": "http://localhost.example.com", "token_env": "VENDOR_TOKEN"}}`, map[string]string{"VENDOR_TOKEN": "secret"}, "vendor url must use https"},
 		{"negative timeout", `{"vendor": {"url": "https://memories.example.com", "token_env": "VENDOR_TOKEN", "timeout_ms": -1}}`, map[string]string{"VENDOR_TOKEN": "secret"}, "timeout_ms must be positive"},
 	}
 	for _, tc := range cases {
@@ -213,5 +218,44 @@ func TestIsStaleComparesInstantsAcrossTimestampLayouts(t *testing.T) {
 		if got := IsStale(tc.vendor, tc.local); got != tc.want {
 			t.Errorf("IsStale(%q, %q) = %v, want %v", tc.vendor, tc.local, got, tc.want)
 		}
+	}
+}
+
+func TestLoadAllowsPlainHTTPOnlyToLoopbackHosts(t *testing.T) {
+	for _, url := range []string{"http://localhost:7437", "http://LOCALHOST", "http://127.0.0.1:7437", "http://127.8.9.10", "http://[::1]:7437", "https://memories.example.com"} {
+		t.Run(url, func(t *testing.T) {
+			body := `{"vendor": {"url": "` + url + `", "token_env": "VENDOR_TOKEN"}}`
+			v := LoadWithEnv(writeLayersFile(t, body), env(map[string]string{"VENDOR_TOKEN": "secret"}))
+			if v == nil || v.problem != nil {
+				t.Fatalf("expected %s to be accepted, got %+v", url, v)
+			}
+		})
+	}
+}
+
+func TestVendorNeverFollowsRedirects(t *testing.T) {
+	var followed int
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		followed++
+		w.Header().Set(RevisionHeader, "elsewhere")
+		_, _ = w.Write([]byte(`{"results": [{"id": 1, "title": "redirected"}]}`))
+	}))
+	t.Cleanup(target.Close)
+	vendor := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+r.URL.Path, http.StatusFound)
+	}))
+	t.Cleanup(vendor.Close)
+	body := `{"vendor": {"url": "` + vendor.URL + `", "token_env": "VENDOR_TOKEN"}}`
+	v := LoadWithEnv(writeLayersFile(t, body), env(map[string]string{"VENDOR_TOKEN": "secret"}))
+
+	page, err := v.Search(context.Background(), "anything", SearchOptions{})
+	if err == nil || err.Error() != "vendor server answered HTTP 302" {
+		t.Fatalf("search = %+v, %v; want the 302 as an error", page, err)
+	}
+	if _, _, err := v.Observation(context.Background(), 1); err == nil || err.Error() != "vendor server answered HTTP 302" {
+		t.Fatalf("observation err = %v; want the 302 as an error", err)
+	}
+	if followed != 0 {
+		t.Fatalf("the client followed %d redirects", followed)
 	}
 }

@@ -31,6 +31,8 @@ Create `layers.json` in the Engram data directory (`~/.engram/layers.json`, or u
 
 Put the token you received in the environment variable that `token_env` names, then restart the agent. The token never goes in the file. `timeout_ms` is optional and defaults to 3000.
 
+The `url` must use `https`, because every request carries your token and your search text. Plain `http` is accepted only for a server on your own machine (`localhost`, `127.0.0.0/8` or `::1`); any other `http` URL shows `vendor unavailable: vendor url must use https`. Engram never follows redirects from the vendor server: a redirect shows as `vendor unavailable: vendor server answered HTTP <status>`.
+
 ### What agents see
 
 - `mem_search` queries your local store and the vendor server in parallel and merges both lists by reciprocal rank fusion. Ties go to your local memories, and `limit` applies after the merge.

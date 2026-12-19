@@ -637,3 +637,53 @@ func TestServerWithoutReadOnlyLayerStillServesExport(t *testing.T) {
 		t.Fatalf("normal server sent a layer revision header")
 	}
 }
+
+func TestReadOnlyLayerAnswersHeadLikeAnyOtherNonGetMethodWithoutCountingAFetch(t *testing.T) {
+	layer := newVendorTestLayer(t, vendorTestOptions{maxFetches: 1})
+	layer.search(t, vendorTestToken, "/search?q=backoff")
+	for _, path := range []string{
+		fmt.Sprintf("/observations/%d", layer.ids["alpha"]),
+		"/search?q=backoff",
+		"/layer/info",
+		"/health",
+		"/export",
+	} {
+		rec := layer.do(t, http.MethodHead, path, vendorTestToken, "")
+		if rec.Code != http.StatusForbidden {
+			t.Fatalf("HEAD %s = %d, want 403", path, rec.Code)
+		}
+		if got := errorMessage(t, rec); got != "layer is read-only" {
+			t.Fatalf("HEAD %s error = %q, want %q", path, got, "layer is read-only")
+		}
+	}
+	// The cap is one distinct fetch: a counted HEAD on alpha would make this 429.
+	if rec := layer.fetch(t, vendorTestToken, "beta"); rec.Code != http.StatusOK {
+		t.Fatalf("GET after HEAD = %d %s, want 200 (HEAD must not count as a fetch)", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadOnlyLayerMatchesTheBearerSchemeCaseInsensitivelyButTheTokenExactly(t *testing.T) {
+	layer := newVendorTestLayer(t, vendorTestOptions{})
+	authorized := func(header string) int {
+		req := httptest.NewRequest(http.MethodGet, "/search?q=backoff", nil)
+		req.Header.Set("Authorization", header)
+		rec := httptest.NewRecorder()
+		layer.handler.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for _, scheme := range []string{"Bearer", "bearer", "BEARER", "bEaReR"} {
+		if code := authorized(scheme + " " + vendorTestToken); code != http.StatusOK {
+			t.Fatalf("scheme %q = %d, want 200", scheme, code)
+		}
+	}
+	for _, header := range []string{
+		"Bearer " + strings.ToUpper(vendorTestToken),
+		"Basic " + vendorTestToken,
+		"Bearer" + vendorTestToken,
+		"bearer ",
+	} {
+		if code := authorized(header); code != http.StatusUnauthorized {
+			t.Fatalf("header %q = %d, want 401", header, code)
+		}
+	}
+}

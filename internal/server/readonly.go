@@ -101,6 +101,8 @@ type readOnlyServer struct {
 
 // The allowlist serves exactly four routes. Filtering the full router instead
 // would risk exposing /export or /context, which hand over the whole corpus.
+// It serves GET only: a "GET" mux pattern also matches HEAD, and a HEAD on
+// /observations/{id} would otherwise count as a fetch.
 func (ro *readOnlyServer) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", ro.server.handleHealth)
@@ -111,7 +113,7 @@ func (ro *readOnlyServer) handler() http.Handler {
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set(LayerRevisionHeader, ro.layer.Revision)
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		if r.Method != http.MethodGet {
 			jsonError(w, http.StatusForbidden, "layer is read-only")
 			return
 		}
@@ -148,8 +150,8 @@ func (ro *readOnlyServer) authorize(w http.ResponseWriter, r *http.Request) (cus
 		jsonError(w, http.StatusServiceUnavailable, "layer tokens unavailable")
 		return customer{}, false
 	}
-	token, found := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if !found || token == "" {
+	token, found := bearerToken(r.Header.Get("Authorization"))
+	if !found {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="engram"`)
 		jsonError(w, http.StatusUnauthorized, "authorization required")
 		return customer{}, false
@@ -161,6 +163,16 @@ func (ro *readOnlyServer) authorize(w http.ResponseWriter, r *http.Request) (cus
 		return customer{}, false
 	}
 	return c, true
+}
+
+// bearerToken matches the auth scheme case-insensitively, as RFC 7235
+// requires; the token itself is compared exactly by matchToken.
+func bearerToken(header string) (string, bool) {
+	scheme, token, found := strings.Cut(header, " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || token == "" {
+		return "", false
+	}
+	return token, true
 }
 
 // matchToken compares the token's digest against every listed digest in

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -98,6 +99,12 @@ func LoadWithEnv(dataDir string, lookupEnv func(string) (string, bool)) *Vendor 
 		v.problem = fmt.Errorf("invalid vendor url %q: it must be an absolute http or https URL", cfg.URL)
 		return v
 	}
+	// Plain http would send the bearer token and the customer's queries in
+	// the clear, so it is allowed only to a server on this machine.
+	if base.Scheme == "http" && !isLoopbackHost(base.Hostname()) {
+		v.problem = errors.New("vendor url must use https")
+		return v
+	}
 	base.Path = strings.TrimRight(base.Path, "/")
 	base.RawQuery, base.Fragment = "", ""
 
@@ -113,8 +120,21 @@ func LoadWithEnv(dataDir string, lookupEnv func(string) (string, bool)) *Vendor 
 
 	v.baseURL = base
 	v.token = strings.TrimSpace(token)
-	v.client = &http.Client{Timeout: timeout}
+	v.client = &http.Client{
+		Timeout: timeout,
+		// A redirect could carry the token and the query to another server;
+		// the 3xx is reported as a failure instead.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	return v
+}
+
+func isLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Timeout is the deadline applied to each vendor request.
