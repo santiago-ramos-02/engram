@@ -325,11 +325,14 @@ func TestReadOnlyLayerSearchAnswersCompactPreviewsFromEveryVendorProject(t *test
 	}
 }
 
-func TestReadOnlyLayerSearchCapsLimitAtTen(t *testing.T) {
+// Santiago, 2026-12-19: "Do what upstream engram does, dont cap any of those
+// things". The vendor search limit follows the ordinary /search: default 10,
+// bounded only by the store's MaxSearchResults.
+func TestReadOnlyLayerSearchLimitFollowsUpstreamSearch(t *testing.T) {
 	layer := newVendorTestLayer(t, vendorTestOptions{extraMemories: 12})
 	for target, want := range map[string]int{
 		"/search?q=cache":             10,
-		"/search?q=cache&limit=10000": 10,
+		"/search?q=cache&limit=10000": 12,
 		"/search?q=cache&limit=-1":    10,
 		"/search?q=cache&limit=3":     3,
 	} {

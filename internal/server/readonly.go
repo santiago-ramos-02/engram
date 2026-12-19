@@ -33,9 +33,6 @@ const (
 
 	DefaultMaxFetches           = 50
 	DefaultCoverageAlertPercent = 30
-	// A vendor search returns previews only and at most this many, so search
-	// cannot stand in for fetching full memories.
-	maxVendorSearchLimit = 10
 )
 
 // ReadOnlyLayer configures `engram serve --read-only`: the vendor layer that
@@ -246,10 +243,10 @@ func (ro *readOnlyServer) handleSearch(w http.ResponseWriter, r *http.Request) {
 		ro.writeAccess(c, "search", http.StatusBadRequest, nil)
 		return
 	}
-	limit := queryInt(r, "limit", maxVendorSearchLimit)
-	if limit <= 0 || limit > maxVendorSearchLimit {
-		limit = maxVendorSearchLimit
-	}
+	// Same limit as the ordinary /search (Santiago, 2026-12-19: "Do what
+	// upstream engram does, dont cap any of those things"); only the store's
+	// MaxSearchResults bounds it.
+	limit := queryInt(r, "limit", 10)
 	st := ro.server.store
 	previews, relations, err := agentops.SearchPreviews(r.Context(), st, query, store.SearchOptions{Type: params.Get("type"), Limit: limit, MatchMode: matchMode})
 	if err != nil {

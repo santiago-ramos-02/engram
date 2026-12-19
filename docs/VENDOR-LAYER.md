@@ -37,7 +37,7 @@ The `url` must use `https`, because every request carries your token and your se
 
 - `mem_search` queries your local store and the vendor server in parallel and merges both lists by reciprocal rank fusion. Ties go to your local memories, and `limit` applies after the merge.
 - Vendor results carry `vendor:<id>` and `[vendor <revision>]` on their block. Your own results keep their usual format.
-- The vendor server returns previews only, at most 10 per search. `mem_get_observation` fetches the full text with `id: 1234, layer: "vendor"` or `id: "vendor:1234"`.
+- The vendor server returns previews only, with the same `limit` as ordinary Engram search. `mem_get_observation` fetches the full text with `id: 1234, layer: "vendor"` or `id: "vendor:1234"`.
 - `mem_context` never includes vendor memories.
 - If the vendor server is slow, down or misconfigured, search still returns your memories, with a `vendor unavailable: <reason>` notice.
 
@@ -115,7 +115,8 @@ The server refuses to start when the tokens file cannot be read, when `--usage` 
 
 Retrieved text can always be copied. The protections make sure no single customer can collect all of it:
 
-- **Search before fetch.** `/search` always returns previews (title, type, `topic_key`, a truncated preview, ID and timestamps), at most 10 per request, whatever the client asks for. Full text comes only from `/observations/{id}`, and only for IDs a search returned to that same customer. Any other ID answers exactly like a missing one, so IDs cannot be walked or probed.
+- **Search before fetch.** `/search` always returns previews (title, type, `topic_key`, a preview of up to 300 characters, ID and timestamps), whatever format the client asks for. Searches are not counted or capped, and `limit` works as in ordinary Engram search. Full text comes only from `/observations/{id}`, and only for IDs a search returned to that same customer. Any other ID answers exactly like a missing one, so IDs cannot be walked or probed.
+- **Known limit: short memories.** A memory of 300 characters or less fits whole in its search preview, so customers can read it without a counted fetch. Keep memories you want metered longer than that.
 - **Monthly fetch limit.** Past the limit, a fetch of a new memory answers 429 `monthly memory limit reached` with `X-Engram-Limit-Reset: <YYYY-MM-DD>`, the first day of next month in UTC.
 - **Coverage alert.** When a customer's distinct fetches in a month pass the `--coverage-alert` share of all memories the server holds, the server writes one line to stderr, once per customer per month:
 
