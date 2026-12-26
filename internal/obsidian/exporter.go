@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -46,11 +47,11 @@ func NewExporter(s StoreReader, cfg ExportConfig) *Exporter {
 }
 
 // noteNameReplacer replaces the characters Windows and Obsidian reject in a
-// note's file name. Resumed sessions carry them: "<id>:resume:2".
+// topic note's file name. Session hubs use sessionHubName.
 var noteNameReplacer = strings.NewReplacer(":", "-", "*", "-", "?", "-", "\"", "-", "<", "-", ">", "-", "|", "-")
 
 // noteFileName returns name as a note file name every platform and Obsidian
-// accept. Path separators stay, so nested session IDs keep their directories.
+// accept.
 func noteFileName(name string) string {
 	return noteNameReplacer.Replace(name) + ".md"
 }
@@ -469,7 +470,7 @@ func (e *Exporter) Export() (*ExportResult, error) {
 		if len(refs) == 0 {
 			continue
 		}
-		hubName := noteFileName(sessionID)
+		hubName := sessionHubName(runtime.GOOS, sessionID)
 		hubPath := filepath.Join(sessionsDir, hubName)
 		cleanSessionsDir := filepath.Clean(sessionsDir)
 		cleanHubPath := filepath.Clean(hubPath)
@@ -636,6 +637,16 @@ func (e *Exporter) removeExportFile(engRoot, relPath string) error {
 		return fmt.Errorf("delete %s: %w", cleanPath, err)
 	}
 	return nil
+}
+
+// sessionHubName returns the hub filename for a session. Windows rejects ":",
+// which resumed sessions carry ("<id>:resume:<n>"); other systems keep the ID,
+// so hubs already in a vault stay where they are.
+func sessionHubName(goos, sessionID string) string {
+	if goos == "windows" {
+		sessionID = strings.ReplaceAll(sessionID, ":", "--")
+	}
+	return sessionID + ".md"
 }
 
 func writeSessionHub(sessionsDir, name, content string) error {
